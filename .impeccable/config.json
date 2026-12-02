@@ -9,6 +9,13 @@
         "files": ["portal/styles.css"],
         "createdAt": "2026-11-21T06:44:50.987Z",
         "reason": "Agent review: .unread marks unread messages, .calendar-days .today marks the current date, and .task-card.overdue marks overdue work. These functional status cues predate the light-mode fix (git commit 22333a19, October 9, 2026) and preserve the existing portal design."
+      },
+      {
+        "rule": "border-accent-on-rounded",
+        "value": "*",
+        "files": ["portal/analytics-charts.css"],
+        "createdAt": "2026-12-02T10:29:50.981Z",
+        "reason": "Agent review: .event-chart-panel.completed and .event-chart-panel.approved use green and purple top borders to distinguish the Completed and Approved historical-event charts rendered by portal/analytics-charts.mjs. Both styles predate Scripting in commit f17e6c40 (October 11, 2026); preserve these functional status cues."
       }
     ]
   }
