@@ -1221,23 +1221,34 @@ export async function handlePortalApi(request, env, context) {
       return response({ ok: true })
     }
     if ((endpoint === 'analytics' || endpoint === 'export') && method === 'GET') {
-      const state = (await readState(db)).state,
+      // Authentication already read this bounded history; use that same consistent state for the report.
+      const state = auth.state,
         actor = currentActor(state, user.id, row.credential_version)
       admin(actor)
       const now = new Date(),
         filter = filters(new URL(request.url)),
         onlineUserIds = await activeSessionUserIds(db, now.getTime()),
-        data = buildAnalytics(
-          {
-            ...snapshot(state, actor, now),
-            loginRecords: Array.isArray(state.loginRecords) ? state.loginRecords : [],
-            onlineUserIds,
-          },
-          filter,
-          now,
-        )
+        // Reports need raw history, not dashboard profiles, notifications or pre-decorated tasks.
+        reporting = {
+          employees: state.users.map(({ id, name, role, createdAt, deactivatedAt, inactivePeriods }) => ({
+            id,
+            name,
+            role,
+            createdAt,
+            deactivatedAt,
+            inactivePeriods,
+          })),
+          clients: state.clients,
+          tasks: state.tasks,
+          updates: state.updates,
+          absences: state.absences,
+          loginRecords: Array.isArray(state.loginRecords) ? state.loginRecords : [],
+          onlineUserIds,
+          serverNow: now.toISOString(),
+        },
+        data = buildAnalytics(reporting, filter, now)
       if (endpoint === 'analytics') return response(data)
-      const workbook = analyticsWorkbook(data, snapshot(state, actor, now))
+      const workbook = analyticsWorkbook(data, reporting)
       return new Response(workbook, {
         headers: {
           'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

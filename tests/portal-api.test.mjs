@@ -3,6 +3,9 @@ import assert from 'node:assert/strict'
 import { handlePortalApi, sendTaskDeadlineReminders } from '../src/portal/api.mjs'
 import worker from '../src/index.js'
 import { tokenHash } from '../src/portal/auth.mjs'
+import { buildAnalytics } from '../src/portal/analytics.mjs'
+import { analyticsPresetFilters } from '../portal/analytics-filters.mjs'
+import { unzipSync, strFromU8 } from 'fflate'
 import { webcrypto } from 'node:crypto'
 
 const db = {
@@ -354,6 +357,108 @@ const callWith = (f, path, method, headers, body) =>
     new Request('https://portal.example/api/portal/' + path, { method, headers, body: body && JSON.stringify(body) }),
     { PORTAL_DB: f.db },
   )
+
+test('every analytics preset and export reads history once without dashboard photo decoding', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-31T14:00:00Z') })
+  // Legacy photos still require decoding in dashboard snapshots, but reports do not use them.
+  const photoDataUrl = 'data:image/jpeg;base64,' + Buffer.alloc(24_000).toString('base64')
+  const users = Array.from({ length: 10 }, (_, i) => ({
+    id: `member-${i}`,
+    name: `Member ${i}`,
+    role: i === 0 ? 'Admin' : 'Employee',
+    active: i !== 9,
+    createdAt: '2026-11-01T04:30:00Z',
+    ...(i === 9 ? { deactivatedAt: '2026-12-15T12:00:00Z' } : {}),
+    credentialVersion: 0,
+    passwordHash: 'PRIVATE-ACCOUNT-HASH',
+    profile: { photoDataUrl, bio: 'PRIVATE-PROFILE' },
+  }))
+  const tasks = Array.from({ length: 250 }, (_, i) => {
+    const date = new Date(Date.parse('2026-12-31T00:00:00Z') - (i % 31) * 86_400_000).toISOString().slice(0, 10)
+    return {
+      id: `task-${i}`,
+      title: `Task ${i}`,
+      assigneeId: users[i % users.length].id,
+      clientId: 'client',
+      jobFunction: i % 2 ? 'Editing' : 'Scripting',
+      createdAt: `${date}T04:30:00Z`,
+      deadline: `${date}T13:30:00Z`,
+      completedAt: `${date}T13:30:00Z`,
+      state: 'Approved',
+      intervals: [{ start: `${date}T04:30:00Z`, end: `${date}T13:30:00Z` }],
+      events: [
+        { from: 'In-progress', to: 'Completed', at: `${date}T13:30:00Z` },
+        { from: 'Completed', to: 'Approved', at: `${date}T13:45:00Z` },
+      ],
+    }
+  })
+  const f = fixture(users, tasks)
+  f.state.clients.push({ id: 'client', name: 'Reporting client', active: true })
+  f.state.absences.push({
+    employeeId: 'member-1',
+    kind: 'leave',
+    start: '2026-12-30',
+    end: '2026-12-30',
+    status: 'Approved',
+  })
+  f.state.updates.push({ employeeId: 'member-1', date: '2026-12-29', submittedAt: '2026-12-29T12:30:00Z' })
+  f.state.loginRecords = tasks.map((task) => ({
+    employeeId: task.assigneeId,
+    date: task.createdAt.slice(0, 10),
+    firstLoginAt: task.createdAt,
+  }))
+  f.state.notes.push({ text: 'PRIVATE-DASHBOARD-NOTE', recipientIds: [] })
+  f.state.padding = 'x'.repeat(750_000)
+  const headers = asUser(f, users[0])
+  const before = JSON.stringify(f.state)
+  const decode = t.mock.method(globalThis, 'atob')
+  const prepare = f.db.prepare
+  let stateReads = 0
+  t.mock.method(f.db, 'prepare', function (sql) {
+    if (sql.includes('FROM portal_state')) stateReads++
+    return prepare.call(this, sql)
+  })
+
+  for (const preset of ['24h', '3d', '5d', '7d', 'month']) {
+    await t.test(preset, async () => {
+      const filters = analyticsPresetFilters(preset, '2026-12-31')
+      const query = new URLSearchParams(filters)
+      const apiFilters = Object.fromEntries(Object.entries(filters).filter(([key]) => key !== 'period'))
+      const expected = buildAnalytics({ ...f.state, employees: users }, apiFilters, new Date())
+      const readsBefore = stateReads
+      const response = await callWith(f, `analytics?${query}`, 'GET', headers)
+      assert.equal(response.status, 200)
+      assert.equal(stateReads - readsBefore, 1, 'authenticate and report from a single state read')
+      assert.match(response.headers.get('Content-Type'), /application\/json/)
+      const data = await response.json()
+      assert.deepEqual(data, expected)
+      assert.equal(
+        data.summary.total,
+        tasks.filter((task) => task.createdAt.slice(0, 10) >= expected.filters.from).length,
+      )
+      assert.equal(data.employees.length, 10, 'inactive team members remain available in historical reports')
+      assert.ok(data.tasks.every((task) => Number.isFinite(task.workSeconds)))
+
+      const exported = await callWith(f, `export?${query}`, 'GET', headers)
+      assert.equal(exported.status, 200)
+      assert.equal(stateReads - readsBefore, 2, 'each request reads history only once')
+      assert.match(exported.headers.get('Content-Type'), /spreadsheetml/)
+      const files = unzipSync(new Uint8Array(await exported.arrayBuffer()))
+      const taskSheet = strFromU8(files['xl/worksheets/sheet3.xml'])
+      assert.equal((taskSheet.match(/<row /g) || []).length, expected.tasks.length + 1)
+      assert.match(taskSheet, /Reporting client/)
+      const content =
+        JSON.stringify(data) +
+        Object.values(files)
+          .map((bytes) => strFromU8(bytes))
+          .join('')
+      assert.doesNotMatch(content, /PRIVATE-ACCOUNT-HASH|PRIVATE-PROFILE|PRIVATE-DASHBOARD-NOTE|data:image/)
+      assert.equal(decode.mock.callCount(), 0, 'report requests must not decode unrelated dashboard photos')
+    })
+  }
+  assert.equal(JSON.stringify(f.state), before, 'reporting must not mutate stored history')
+})
+
 test('team task summary uses real duration without disclosing description, events or intervals', async () => {
   const employee = {
     id: 'viewer',

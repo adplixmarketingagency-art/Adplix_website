@@ -58,7 +58,7 @@ export async function session(db, request, now = Date.now()) {
   const user = state.users.find(
     (u) => u.id === row.user_id && u.active && (u.credentialVersion || 0) === row.credential_version,
   )
-  return user ? { user, row, token } : null
+  return user ? { user, row, token, state } : null
 }
 export async function issueSession(db, user) {
   const { randomToken, sessionExpiryAt, tokenHash } = await import('./auth.mjs')
