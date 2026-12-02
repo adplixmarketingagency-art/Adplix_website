@@ -26,10 +26,37 @@ const snapshot = (tasks) => ({
 })
 
 test('category aliases and unknowns map to stable keys', () => {
+  for (const text of ['Scripting', 'scripting', ' SCRIPTING '])
+    assert.deepEqual(taskCategory(text), { key: 'scripting', label: 'Scripting' })
   for (const text of ['Video Editing', 'video-edit', 'edit']) assert.equal(taskCategory(text).key, 'video-editing')
   for (const text of ['Canva design', 'Canva Poster', 'poster'])
     assert.deepEqual([taskCategory(text).key, taskCategory(text).label], ['canva-poster', 'Canva Poster'])
   for (const text of ['', '<img src=x>', 'admin custom']) assert.equal(taskCategory(text).key, 'other')
+})
+
+test('Scripting filters and chart breakdowns preserve its own category', () => {
+  const tasks = [
+    task('script', 'Scripting', 'Approved', '2026-10-05', [
+      event('Completed', '2026-10-06'),
+      event('Approved', '2026-10-07'),
+    ]),
+    task('video', 'video editing', 'Assigned'),
+  ]
+  const report = buildAnalytics(snapshot(tasks), { jobFunction: 'Scripting' }, now)
+  assert.deepEqual(
+    report.tasks.map((item) => item.id),
+    ['script'],
+  )
+  assert.equal(report.summary.total, 1)
+  assert.deepEqual(report.summary.taskTypes, [
+    { key: 'scripting', label: 'Scripting', total: 1, assigned: 0, inProgress: 0, completed: 0, approved: 1 },
+  ])
+  assert.deepEqual(report.employees[0].taskTypes, report.summary.taskTypes)
+  assert.deepEqual(report.assignmentTrend[0].taskTypes, report.summary.taskTypes)
+  assert.deepEqual(report.trendBreakdown[0].completedByType, [{ key: 'scripting', label: 'Scripting', count: 1 }])
+  assert.deepEqual(report.trendBreakdown[1].approvedByType, [{ key: 'scripting', label: 'Scripting', count: 1 }])
+  assert.match(employeeChart(report.employees), /assignment-slot task-type-scripting filled/)
+  assert.match(trendChart(report.trend, report.trendBreakdown, report.assignmentTrend), /task-type-scripting/)
 })
 
 test('current states have one slot each; category and event totals remain aligned', () => {
@@ -208,6 +235,7 @@ test('event zero values have no coloured segment and category totals have a read
 
 test('all current category counters add up and unknown functions remain Other', () => {
   const tasks = [
+    'Scripting',
     'shooting/production',
     'video editing',
     'Canva design',
@@ -217,7 +245,7 @@ test('all current category counters add up and unknown functions remain Other', 
     'custom admin work',
   ].map((type, index) => task(String(index), type, ['Assigned', 'In-progress', 'Completed', 'Approved'][index % 4]))
   const report = buildAnalytics(snapshot(tasks), {}, now)
-  assert.equal(report.summary.taskTypes.length, 7)
+  assert.equal(report.summary.taskTypes.length, 8)
   for (const key of ['assigned', 'inProgress', 'completed', 'approved']) {
     assert.equal(
       report.summary.taskTypes.reduce((sum, type) => sum + type[key], 0),

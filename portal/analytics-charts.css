@@ -1,3 +1,6 @@
+.task-type-scripting {
+  --task-color: #a33f79;
+}
 .task-type-shooting {
   --task-color: #a84d3d;
 }

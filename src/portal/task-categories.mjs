@@ -1,4 +1,5 @@
 export const TASK_CATEGORIES = Object.freeze([
+  { key: 'scripting', label: 'Scripting' },
   { key: 'shooting', label: 'Shooting / Production' },
   { key: 'video-editing', label: 'Video Editing' },
   { key: 'canva-poster', label: 'Canva Poster' },
@@ -15,7 +16,8 @@ export function taskCategory(value) {
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()
   let key = 'other'
-  if (/^(shoot|shooting|production|shooting production|video production|filming|videography)$/.test(text))
+  if (text === 'scripting') key = 'scripting'
+  else if (/^(shoot|shooting|production|shooting production|video production|filming|videography)$/.test(text))
     key = 'shooting'
   else if (/^(edit|editing|video edit|video editing|video editor|video edits|video post production)$/.test(text))
     key = 'video-editing'

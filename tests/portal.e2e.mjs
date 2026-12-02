@@ -344,6 +344,7 @@ try {
   await acceptedRow.getByRole('button', { name: 'Approve', exact: true }).click()
   const approval = adminPage.locator('[data-form="registration-approve"]')
   await approval.getByLabel('Employee ID', { exact: true }).fill('TEST-REG-001')
+  await approval.getByLabel('Scripting', { exact: true }).check()
   await approval.getByLabel('video editing', { exact: true }).check()
   await submit(approval, 'Approve registration')
   await saved(adminPage)
@@ -362,6 +363,7 @@ try {
     ['Test Designer', 'TEST-002', 'designer@example.test', 'Canva design'],
   ]) {
     const form = adminPage.locator('[data-form="employee"]')
+    await expect(form.getByLabel('Scripting', { exact: true })).toBeVisible()
     await form.getByLabel('Name', { exact: true }).fill(name)
     await form.getByLabel('Employee ID', { exact: true }).fill(employeeId)
     await form.getByLabel('Allowed personal email').fill(email)
@@ -389,11 +391,14 @@ try {
     ['Design campaign poster', 'Test Designer', 'Canva design'],
     ['Edit follow-up reel', 'Test Editor', 'video editing'],
     ['Design launch poster', 'Test Editor', 'Canva design'],
-    ['Admin website task', 'Test Admin', 'website maintenance'],
+    ['Admin scripting task', 'Test Admin', 'Scripting'],
   ]) {
     const form = adminPage.locator('[data-form="task"]')
     await form.getByLabel('Task title').fill(title)
     await form.getByLabel('Assigned employee / admin', { exact: true }).selectOption({ label: employeeName })
+    await expect(
+      form.getByLabel('Job function', { exact: true }).getByRole('option', { name: 'Scripting', exact: true }),
+    ).toHaveCount(1)
     await expect(
       form.getByLabel('Job function', { exact: true }).getByRole('option', { name: func, exact: true }),
     ).toHaveCount(1)
@@ -409,6 +414,7 @@ try {
   await navigate(adminPage, 'Analytics')
   await checkProgress(adminPage, 0)
   const adminProgress = adminPage.locator('.employee-row[aria-label="Test Admin, Admin"]')
+  await expect(adminProgress.locator('.assignment-slot.task-type-scripting.pending')).toHaveCount(1)
   await expect(adminProgress.locator('.employee-avatar img')).toHaveAttribute('src', adminPhoto)
   await expect(adminProgress.locator('.employee-name')).toHaveCSS('font-weight', '750')
   await expect(editorProgress(adminPage).locator('.employee-avatar')).toHaveText('TE')
@@ -969,7 +975,11 @@ try {
   await analyticsFilters.getByLabel('Team member', { exact: true }).selectOption({ label: 'Test Admin · Admin' })
   await analyticsFilters.getByRole('button', { name: 'Apply filters', exact: true }).click()
   await expect(analyticsFilters.locator('.fine')).toContainText('Team member: Test Admin')
+  await analyticsFilters.getByLabel('Job function', { exact: true }).selectOption('Scripting')
+  await analyticsFilters.getByRole('button', { name: 'Apply filters', exact: true }).click()
+  await expect(analyticsFilters.locator('.fine')).toContainText('Function: Scripting')
   const adminRow = adminPage.getByRole('listitem', { name: 'Test Admin, Admin' })
+  await expect(adminRow.locator('.assignment-slot.task-type-scripting.pending')).toHaveCount(1)
   await expect(adminRow).toContainText("Today's first login")
   await expect(adminRow).toContainText('logged today')
   const [adminDownload] = await Promise.all([
@@ -982,6 +992,9 @@ try {
   assert.match(adminSheet, /<c r="C2"[^>]*>.*?Admin<\/t>/)
   assert.match(adminSheet, /<c r="E2"><v>[1-9]\d*<\/v><\/c>/)
   assert.match(adminSheet, /<c r="F2"><v>\d+<\/v><\/c>/)
+  const scriptingTasksSheet = strFromU8(adminWorkbook['xl/worksheets/sheet3.xml'])
+  assert.match(scriptingTasksSheet, /Admin scripting task<\/t>/)
+  assert.match(scriptingTasksSheet, /<c r="E2"[^>]*>.*?Scripting<\/t>/)
   await navigate(employeePage, 'Overview')
   await employeePage.getByRole('button', { name: 'Refresh', exact: true }).click()
   await employeePage.screenshot({ path: resolve(screenshots, 'employee-desktop.png'), fullPage: true })

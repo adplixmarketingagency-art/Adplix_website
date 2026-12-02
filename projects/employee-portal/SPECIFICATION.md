@@ -52,7 +52,7 @@ Accepting an email string does not verify mailbox ownership. Admin must confirm 
 
 ## 3. Roles, job functions, and privacy
 
-Job functions are assignment categories, not extra login roles. Suggested categories: shooting/production, video editing, Canva design, Instagram publishing, website development, website maintenance. An employee may have several functions.
+Job functions are assignment categories, not extra login roles. Suggested categories: Scripting, shooting/production, video editing, Canva design, Instagram publishing, website development, website maintenance. An employee may have several functions.
 
 | Capability | Admin | Employee |
 | --- | --- | --- |

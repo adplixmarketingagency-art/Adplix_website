@@ -240,6 +240,7 @@ const fmtDateTime = (value) =>
       )
     : '—'
 const jobFunctions = [
+  'Scripting',
   'shooting/production',
   'video editing',
   'Canva design',
