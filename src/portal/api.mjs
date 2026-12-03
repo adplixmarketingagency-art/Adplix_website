@@ -2,6 +2,7 @@ import {
   activeSessionUserIds,
   database,
   readState,
+  readLoginState,
   mutate,
   session,
   issueSession,
@@ -1097,7 +1098,7 @@ export async function handlePortalApi(request, env, context) {
       const limitedIp = await throttle(db, 'ip:' + ip.slice(0, 128))
       const limitedEmail = await throttle(db, 'email:' + tokenHash(mail))
       if (limitedIp || limitedEmail) fail('Too many attempts. Try again later.', 429)
-      const { state } = await readState(db),
+      const { state } = await readLoginState(db, mail),
         user = state.users.find((x) => x.email === mail && x.active)
       const pending = !user && (state.registrations || []).find((x) => x.email === mail && x.status === 'Pending')
       const verified = await verifyPortalPassword(
@@ -1107,7 +1108,7 @@ export async function handlePortalApi(request, env, context) {
       )
       if (!verified) fail('Invalid credentials.', 401)
       if (pending) {
-        const { state: latest } = await readState(db)
+        const { state: latest } = await readLoginState(db, mail)
         if (
           (latest.registrations || []).some(
             (x) => x.id === pending.id && x.status === 'Pending' && x.passwordHash === pending.passwordHash,
@@ -1117,36 +1118,39 @@ export async function handlePortalApi(request, env, context) {
         fail('Invalid credentials.', 401)
       }
       if (!user) fail('Invalid credentials.', 401)
-      const { state: latest } = await readState(db),
-        current = latest.users.find(
+      const deviceToken = pushDeviceCookie(request)
+      await mutate(
+        db,
+        (s) => {
+          const current = s.users.find(
+            (x) =>
+              x.id === user.id &&
+              x.active &&
+              x.passwordHash === user.passwordHash &&
+              (x.credentialVersion || 0) === (user.credentialVersion || 0),
+          )
+          if (!current) fail('Invalid credentials.', 401)
+          if (deviceToken) {
+            const deviceHash = tokenHash(deviceToken)
+            // Revoke this shared browser's previous owner before issuing the new session.
+            s.subscriptions = (s.subscriptions || []).filter(
+              (x) => x.deviceHash !== deviceHash || x.employeeId === current.id,
+            )
+          }
+          if (current.role === 'Admin' || current.role === 'Employee') {
+            const loginAt = new Date()
+            loginRecordFor((s.loginRecords ||= []), current.id, businessDate(loginAt), loginAt)
+          }
+        },
+        { loginEmail: mail },
+      )
+      const { state: afterLogin } = await readLoginState(db, mail),
+        sessionUser = afterLogin.users.find(
           (x) =>
             x.id === user.id &&
             x.active &&
             x.passwordHash === user.passwordHash &&
             (x.credentialVersion || 0) === (user.credentialVersion || 0),
-        )
-      if (!current) fail('Invalid credentials.', 401)
-      const deviceToken = pushDeviceCookie(request)
-      if (
-        deviceToken &&
-        (latest.subscriptions || []).some((x) => x.deviceHash === tokenHash(deviceToken) && x.employeeId !== current.id)
-      ) {
-        const deviceHash = tokenHash(deviceToken)
-        await mutate(db, (s) => {
-          // A shared browser must stop receiving the previous account's alerts
-          // before the new session is issued; other devices remain subscribed.
-          s.subscriptions = (s.subscriptions || []).filter(
-            (x) => x.deviceHash !== deviceHash || x.employeeId === current.id,
-          )
-        })
-      }
-      if (current.role === 'Admin' || current.role === 'Employee') {
-        const loginAt = new Date()
-        await mutate(db, (s) => loginRecordFor((s.loginRecords ||= []), current.id, businessDate(loginAt), loginAt))
-      }
-      const { state: afterLogin } = await readState(db),
-        sessionUser = afterLogin.users.find(
-          (x) => x.id === current.id && x.active && x.passwordHash === current.passwordHash,
         )
       if (!sessionUser) fail('Invalid credentials.', 401)
       const { token, csrfToken, expiresAt } = await issueSession(db, sessionUser)
@@ -1154,7 +1158,12 @@ export async function handlePortalApi(request, env, context) {
         'Set-Cookie': cookie(token, request, env, expiresAt),
       })
     }
-    const auth = await session(db, request)
+    const auth = await session(
+      db,
+      request,
+      Date.now(),
+      endpoint === 'session' ? 'user' : endpoint === 'snapshot' ? 'snapshot' : 'full',
+    )
     if (!auth) fail('Sign in required.', 401)
     const { user, row, token } = auth
     if (method === 'POST') {
@@ -1204,7 +1213,7 @@ export async function handlePortalApi(request, env, context) {
     }
     if (user.mustChangePassword) fail('Change your password first.', 403)
     if (endpoint === 'snapshot' && method === 'GET') {
-      const { state } = await readState(db)
+      const state = auth.state
       return response(snapshot(state, currentActor(state, user.id, row.credential_version)))
     }
     if (endpoint === 'actions' && method === 'POST') {
