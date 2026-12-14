@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { strFromU8, unzipSync } from 'fflate'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
+import { assertPortalStorage, storageCheckSql } from '../scripts/portal-storage-check.mjs'
 import { handlePortalApi, sendTaskDeadlineReminders } from '../src/portal/api.mjs'
 import { buildLiveAttendance } from '../src/portal/analytics.mjs'
 import { hashPassword, tokenHash } from '../src/portal/auth.mjs'
@@ -125,6 +126,30 @@ function largeState() {
   state.audit[0].padding = 'x'.repeat(1_499_869 - Buffer.byteLength(JSON.stringify(state)))
   return state
 }
+
+test('deployment verification rejects old or incomplete portal storage without changing it', async (t) => {
+  const { db, migrate, metadata } = await fixture(t)
+  const files = ['0001_portal.sql', '0002_portal_records.sql']
+  const check = async () => assertPortalStorage(await db.prepare(storageCheckSql).first(), files)
+  await db.prepare('CREATE TABLE d1_migrations (name TEXT PRIMARY KEY)').run()
+  await db.prepare("INSERT INTO d1_migrations VALUES ('0001_portal.sql')").run()
+  const before = await metadata()
+  await assert.rejects(check, /0002_portal_records.sql/)
+  assert.deepEqual(await metadata(), before)
+  await migrate()
+  await assert.rejects(check, /0002_portal_records.sql/)
+  await db.prepare("INSERT INTO d1_migrations VALUES ('0002_portal_records.sql')").run()
+  const migrated = await metadata()
+  await check()
+  assert.deepEqual(await metadata(), migrated)
+  const row = await db.prepare(storageCheckSql).first()
+  assert.throws(() => assertPortalStorage(row, [...files, '0003_future.sql']), /0003_future.sql/)
+  assert.throws(() => assertPortalStorage({ ...row, schema_ready: 0 }, files), /schema 2/)
+  await db.prepare('DROP INDEX portal_attendance_day').run()
+  await assert.rejects(check, /unique daily attendance index/)
+  await db.prepare('DROP TABLE portal_records').run()
+  await assert.rejects(check, /portal_records table/)
+})
 
 test('D1 migrates a full portal without loss, then accepts concurrent logins and keeps the inbox private', async (t) => {
   const f = await fixture(t),

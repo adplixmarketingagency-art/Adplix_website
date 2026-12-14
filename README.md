@@ -118,7 +118,7 @@ The source marketing UI lives in `src/App.jsx`, `src/components/`, and `src/sect
 
 ## Employee portal project
 
-**The existing portal already has an Admin. Never bootstrap it again.** The storage fix requires deploying the Worker that supports both schemas, then migrating the existing D1 database to indexed records. Pushing to Git alone leaves the old single-document limit in place. Follow the [existing portal upgrade instructions](projects/employee-portal/DELIVERY.md#upgrading-an-existing-portal).
+**Never bootstrap or reset the existing portal.** It already has an Admin. Production moved to indexed D1 records on December 14, 2026. Do not repeat the migration or deploy a schema-1-only Worker. See the [upgrade and recovery notes](projects/employee-portal/DELIVERY.md#upgrading-an-existing-portal).
 
 Keep the Cloudflare Free `PORTAL_PASSWORDS` Durable Object binding for password hashing. The storage upgrade preserves existing hashes and requires no billing change or database reset. See the [portal requirements](projects/employee-portal/SPECIFICATION.md) and [delivery guide](projects/employee-portal/DELIVERY.md). Never put passwords, account exports, or private configuration in the repository.
 
@@ -126,4 +126,4 @@ With Node 22 active, `npm run portal:build`, `npm run portal:migrate`, and `npm 
 
 For a **new, empty installation only**, apply both migrations before running `npm run portal:admin:setup` in a private interactive terminal. Enter the Admin details and a temporary password of at least 12 characters. Password entry is hidden. The command creates owner-only, ignored `.portal-local/admin-bootstrap.sql` and prints the remote application command. Verify that the guarded SQL inserts exactly two records, the first Admin and its audit entry. It refuses to replace existing accounts, and the first login requires a password change. Keep credentials and private SQL out of Git and reports.
 
-After `npm run deploy`, run `npm run deploy:verify -- https://adplixmedia.in` to verify exact entry-bundle hashes, security headers, portal routing and unauthenticated API denial. This read-only check does **not** verify a real account login. Complete first sign-in directly at https://adplixmedia.in/portal/ after provisioning.
+After `npm run deploy`, run `npm run deploy:verify -- https://adplixmedia.in` to check entry-bundle hashes, security headers, portal routing and denial of unauthenticated API requests. On both production origins, the command also uses authenticated Wrangler access to check D1 metadata. It fails if a migration in `migrations/` is pending or if schema 2, the records table or its unique daily attendance index is missing. Other origins get HTTP checks only. Verification is read-only. Test account sign-in privately at https://adplixmedia.in/portal/.

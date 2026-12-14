@@ -1,6 +1,8 @@
-// Read-only production smoke test. Never sends credentials or creates test records.
+// Read-only smoke test. Never signs in to the portal or creates test records.
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { readdir, readFile } from 'node:fs/promises'
+import { spawnSync } from 'node:child_process'
+import { assertPortalStorage, productionOrigins, storageCheckSql } from './portal-storage-check.mjs'
 
 const origin = new URL(process.argv[2] || 'https://adplixmedia.in')
 assert.equal(origin.protocol, 'https:', 'Verify the deployed HTTPS origin')
@@ -59,6 +61,35 @@ for (const endpoint of ['session', 'snapshot', 'analytics', 'export']) {
   assert.match(response.headers.get('cache-control') || '', /no-store/)
   assert.equal((await response.json()).error, 'Sign in required.')
 }
+// A current bundle can still be serving the old, full sign-in document.
+if (productionOrigins.has(origin.origin)) {
+  const migrations = await readdir(new URL('../migrations/', import.meta.url))
+  const database = spawnSync(
+    process.execPath,
+    [
+      'node_modules/wrangler/bin/wrangler.js',
+      'd1',
+      'execute',
+      'PORTAL_DB',
+      '--remote',
+      '--config',
+      'wrangler.toml',
+      '--json',
+      '--command',
+      storageCheckSql,
+    ],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 },
+  )
+  if (database.error || database.status !== 0) {
+    throw new Error('Cannot verify production D1. Check Wrangler access and the PORTAL_DB binding in wrangler.toml.')
+  }
+  const [check] = JSON.parse(database.stdout)
+  assert.ok(check?.success, 'Production D1 query failed.')
+  assertPortalStorage(check.results?.[0], migrations)
+  console.info('Production D1 migrations, schema, records table and daily attendance index verified.')
+} else {
+  console.info('HTTP checks only for this origin. Production D1 was not queried.')
+}
 console.info(
-  `Read-only deployment checks passed for ${origin.origin}. Authenticated sign-in requires a provisioned Admin; this check does not claim it.`,
+  `Read-only deployment checks passed for ${origin.origin}. Actual sign-in requires a private account check.`,
 )

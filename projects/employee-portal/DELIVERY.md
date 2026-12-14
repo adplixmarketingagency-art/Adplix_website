@@ -2,7 +2,24 @@
 
 ## Upgrading an existing portal
 
-**Pending production authorization.** The recurring `Portal storage limit reached.` error occurs when the first sign-in of the day needs to append an attendance entry to a nearly full schema-1 document. Schema 2 stores each record separately in D1. The Worker supports both schemas so it can serve the existing portal during the upgrade. The old storage limit remains until the migration commits.
+**Production upgrade completed December 14, 2026. Do not repeat migration 0002, bootstrap the portal or reset the database.** The first sign-in of the day failed with `Portal storage limit reached.` when the new attendance entry exceeded the size limit of the shared schema-1 document. Schema 2 stores each record separately and keeps only metadata in that document.
+
+Worker version `045aa35d-cf4f-4746-8bf3-2ca6a13d1302` served both schemas during the upgrade of `adplix-portal`. Record counts and byte totals matched across all 13 collections. Session and rate-limit row counts were unchanged, and the integrity check returned `ok`. A subsequent aggregate check confirmed a successful production sign-in with one attendance entry for that user and IST date. No account details were collected. Preserve the private recovery bookmark in the ignored `.portal-local/` directory.
+
+### Routine production verification
+
+With the deployed build in `.worker-dist/` and Wrangler authenticated, run both checks from the project root.
+
+```sh
+npm run deploy:verify -- https://adplixmedia.in
+npm run deploy:verify -- https://withered-pine-ee0b.adplixmarketingagency.workers.dev
+```
+
+Each command checks the deployed assets, routes and unauthenticated API responses. A read-only query against `PORTAL_DB` in `wrangler.toml` verifies schema 2, the records table and the unique daily attendance index. The command compares the applied migration names against `migrations/*.sql` and fails on pending migrations or unavailable D1 access. Other origins get HTTP checks only. Verify account-specific workflows privately.
+
+### One-time procedure for a portal still on schema 1
+
+These steps apply only to a database where `0002_portal_records.sql` is still pending. The production readiness check will fail until the database upgrade is complete.
 
 1. Confirm the target is the existing `adplix-portal` database, with `0001_portal.sql` already applied and only `0002_portal_records.sql` pending. **Never run bootstrap or reset the existing portal.** Check available D1 quotas, including index writes, and choose a quiet period.
 2. Deploy the dual-schema Worker with the existing database, password service, cron and push bindings. Verify routing, an existing session and the deployed build before proceeding. Stop if the old Worker is still serving requests.
@@ -149,9 +166,9 @@ Analytics includes Admin and Employee rows with role labels under **Team attenda
 
 Verification: `npm run quality` passed lint, formatting, **124 tests**, marketing browser checks and portal browser checks. The browser flow selected an Admin in Analytics and downloaded an Admin Excel report. Regression coverage includes first-login persistence/deduplication, Admin summary totals, 19:00 cutoff, day rollover and employee authorization boundaries. Code commit `87d652d` was pushed and deployed as Worker version `104e0952-70f4-4e0c-ad18-8216a0c7a0c4`; read-only deployment checks passed on both production origins. These checks verify deployed build/routing, not a real Admin's newly recorded production in-time; sign out and back in privately to verify that final account-specific result.
 
-## Current release readiness (9 October 2026)
+## Earlier authentication release (October 9, 2026)
 
-The historical notes below describe earlier local-only milestones. The Worker is now deployed to `https://adplixmedia.in/portal/` and `https://withered-pine-ee0b.adplixmarketingagency.workers.dev/portal/`, with the `PORTAL_DB` binding to `adplix-portal`. The latest aggregate production check confirmed one provisioned Admin with initial password rotation still required and no completed password-change audit event. No database reset or credential replacement was performed during debugging.
+These notes describe the October release. For current production checks, see [Routine production verification](#routine-production-verification). No database reset or credential replacement was performed during authentication debugging.
 
 - The previous production authentication failure was a Worker CPU-limit error, not missing Admin provisioning. A bounded, redacted live trace confirmed `exceededCpu` and HTTP 503 for both `/api/portal/login` and `/api/portal/password`. The HTML error page explains the screenshot's non-JSON response. Do not re-bootstrap, reset the database, or lower password-hashing strength to address this.
 - Owner decision: remain on Cloudflare Free and implement internal Durable Object hashing. `PORTAL_PASSWORDS` now routes every password operation to the SQLite-backed `PortalPasswordHasher` class, with an isolated-memory work queue and no plaintext logging or storage. The regular Worker retains routing, rate limits, sessions, CSRF and authorization; existing account/session/business data remains in D1. Scrypt parameters and hash encoding are unchanged, so existing accounts need no migration.
@@ -188,7 +205,7 @@ Release evidence: code commit `2328d6a` pushed to `main`; `npm run deploy` deplo
 - Responsive charcoal/off-white/red interface; bundled Geist font, keyboard focus, native dialogs, mobile drawer, reduced-motion handling, no untrusted HTML execution.
 - Private/no-store portal/API responses; same-origin portal policy and service worker. Public policy stays separate.
 
-Source: `portal/`, `src/portal/`, `migrations/0001_portal.sql`, `src/index.js`, `vite.config.js`, `wrangler.portal.toml`.
+Source files include `portal/`, `src/portal/`, `migrations/`, `src/index.js`, `vite.config.js` and `wrangler.portal.toml`.
 
 ## Verified evidence
 
@@ -285,10 +302,6 @@ Registration requires an existing active Admin. Public requests are rate-limited
 - No deliverable file uploads, Canva/Instagram integrations, or external storage permissions are included.
 - Test screenshots and scripts use synthetic data. Automated accessibility checks are not proof of every WCAG criterion or every browser; Safari/Firefox/mobile push and production end-to-end still require validation.
 
-## Next concrete step
-
-Provision the production D1 binding and first Admin in a preview Worker deployment, confirm how adplixmedia.in routes dynamic requests, then verify the production CPU/auth and recovery setup before a live launch. No Git push or deployment has been performed in this implementation session.
-
 ## Login preview repair
 
 The local preview formerly running on port 3000 used stale routing and returned the public HTML page for `/api/portal/session`. The client attempted to parse it as JSON, producing `Unexpected token '<'`.
@@ -314,7 +327,7 @@ Actual checks with the installed Node **22.23.3** runtime:
 - `git diff --check`: passed.
 - The workspace Vite preview was restarted after stale development module-resolution errors; Chromium verified both `/` and `/portal/` at http://localhost:3000/. No global Node setting was changed.
 
-No commit, push, production migration, account provisioning, or deployment was performed. The next production step remains the explicit D1/Worker routing and first-Admin setup described above; local test success is not evidence of a production launch.
+That local test run did not change production. The existing deployment has since been provisioned and upgraded.
 
 ## Admin leave and permission requests
 
