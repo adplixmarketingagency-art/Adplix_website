@@ -192,22 +192,10 @@ try {
     passwordHash: await hashPassword(syntheticPassword),
     createdAt: new Date().toISOString(),
   }
-  const state = JSON.stringify({
-    schema: 1,
-    users: [account],
-    clients: [],
-    tasks: [],
-    updates: [],
-    absences: [],
-    notes: [],
-    notifications: [],
-    subscriptions: [],
-    audit: [],
-  })
   const seed = resolve(folder, 'seed.sql')
   await writeFile(
     seed,
-    `UPDATE portal_state SET document='${state.replaceAll("'", "''")}',revision=1 WHERE id=1 AND revision=0;`,
+    `INSERT INTO portal_records(collection, body) VALUES ('users','${JSON.stringify(account).replaceAll("'", "''")}');`,
     { mode: 0o600 },
   )
   await command(
@@ -352,12 +340,46 @@ try {
   await rejectedRow.getByRole('button', { name: 'Reject', exact: true }).click()
   await adminPage.getByRole('dialog').getByRole('button', { name: 'Confirm', exact: true }).click()
   await expect(adminPage.locator('#feedback')).toContainText('Registration rejected.')
+  await navigate(adminPage, 'Analytics')
+  const newMember = adminPage.getByRole('listitem', { name: 'New Applicant, Employee' })
+  const online = newMember.getByRole('img', { name: 'Online' })
+  const pollAttendance = async () => {
+    const pending = adminPage.waitForResponse(
+      (response) =>
+        response.url().includes('/api/portal/analytics?') &&
+        response.request().headers()['x-portal-live'] === 'attendance',
+    )
+    await adminPage.evaluate(() => window.dispatchEvent(new Event('focus')))
+    assert.equal((await (await pending).json()).liveOnly, true)
+  }
+  await expect(newMember).toBeVisible()
+  await expect(online).toHaveCount(0)
   await applicant.setViewportSize({ width: 1440, height: 1000 })
   await login(applicant, 'applicant@example.test')
+  await pollAttendance()
+  await expect(online).toBeVisible()
   await expect(applicant.getByRole('link', { name: 'Team', exact: true })).toHaveCount(0)
   await applicant.setViewportSize({ width: 375, height: 812 })
   await accessibility(applicant, 'approved applicant mobile')
+  const applicantSession = await (await applicant.request.get(base + '/api/portal/session')).json()
+  await applicant.setViewportSize({ width: 1440, height: 1000 })
+  await applicant.getByRole('button', { name: 'Sign out' }).click()
+  await expect(applicant.locator('[data-form="login"]')).toBeVisible()
+  await pollAttendance()
+  await expect(online).toHaveCount(0)
+  await expect(newMember).toBeVisible()
   await applicantContext.close()
+  const adminSession = await (await adminPage.request.get(base + '/api/portal/session')).json()
+  const { id, employeeId, email, jobFunctions } = applicantSession.user
+  const renamed = await adminPage.request.post(base + '/api/portal/actions', {
+    headers: { Origin: base, 'X-CSRF-Token': adminSession.csrfToken },
+    data: { type: 'employee.update', id, employeeId, email, jobFunctions, name: 'Approved Applicant' },
+  })
+  assert.equal(renamed.status(), 200)
+  await pollAttendance()
+  await expect(adminPage.getByRole('listitem', { name: 'Approved Applicant, Employee' })).toBeVisible()
+  await expect(newMember).toHaveCount(0)
+  await navigate(adminPage, 'Team')
   for (const [name, employeeId, email, func] of [
     ['Test Editor', 'TEST-001', 'editor@example.test', 'video editing'],
     ['Test Designer', 'TEST-002', 'designer@example.test', 'Canva design'],

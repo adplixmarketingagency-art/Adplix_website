@@ -1,5 +1,19 @@
 # Employee Portal — Delivery and Setup
 
+## Upgrading an existing portal
+
+**Pending production authorization.** The recurring `Portal storage limit reached.` error occurs when the first sign-in of the day needs to append an attendance entry to a nearly full schema-1 document. Schema 2 stores each record separately in D1. The Worker supports both schemas so it can serve the existing portal during the upgrade. The old storage limit remains until the migration commits.
+
+1. Confirm the target is the existing `adplix-portal` database, with `0001_portal.sql` already applied and only `0002_portal_records.sql` pending. **Never run bootstrap or reset the existing portal.** Check available D1 quotas, including index writes, and choose a quiet period.
+2. Deploy the dual-schema Worker with the existing database, password service, cron and push bindings. Verify routing, an existing session and the deployed build before proceeding. Stop if the old Worker is still serving requests.
+3. Just before migration, save a fresh D1 Time Travel bookmark privately with `npx wrangler d1 time-travel info adplix-portal --config wrangler.toml`. Record the current revision, per-collection array lengths, and session and rate-limit row counts. Use aggregate queries only. Keep account data, document contents and the bookmark out of reports and Git.
+4. Apply the pending migration with `npx wrangler d1 migrations apply adplix-portal --remote --config wrangler.toml`. Verify schema 2, a revision increment of one at cutover and matching counts for all 13 collections. Treat missing optional arrays and empty collections as zero. Account for any intervening writes. Check session and rate-limit counts before smoke tests.
+5. Verify an existing session, a private sign-in and repeat sign-in with one attendance entry for the day, inbox ownership, a normal save, and an Admin report and workbook. Watch for storage errors, Worker CPU errors and D1 usage. No production credentials are needed in chat.
+
+If migration fails, check the schema and revision before retrying. A failed transaction should leave schema 1 intact. Keep the dual-schema Worker in place. After a successful cutover, a schema-1-only Worker cannot read the new records. If verification fails, pause writes, preserve any post-migration changes and investigate before considering a restore. Restoring the bookmark can discard newer writes and requires separate authorization. Recheck the schema, counts and sessions after recovery.
+
+Local tests reproduce the original 409 with a synthetic 1,499,869-byte document, compare every migrated record, and check rollback, simultaneous logins, reminder deduplication, reporting and inbox privacy.
+
 ## Task deadline alerts
 
 Assigned and In-progress tasks send one **Overdue alert: {task name}** when the deadline is within 24 hours, and another when it is within 2 hours. Every active assignee is eligible, including Admins. Completed, Approved, deleted, already overdue and inactive-assignee tasks are skipped. A short assignment or a late check receives only the current warning, rather than both at once.
@@ -170,7 +184,7 @@ Release evidence: code commit `2328d6a` pushed to `main`; `npm run deploy` deplo
 - Concurrent task working duration: Monday–Saturday 10:00–13:00 and 14:00–19:00 Asia/Kolkata, approved absence subtraction, no lunch/Sunday/overnight counting. Rejection resumes an interval with required feedback. Absence does not automatically extend deadlines.
 - Full-day/multi-day leave and same-day hourly permission requests; Admin decisions; retrospective approved absence recalculates totals.
 - Shared/individual notes, broadcast inbox, read state, optional Web Push subscriptions and generic lock-screen messages.
-- Admin team/individual labelled charts and metric tables, all-time/month/year/custom date filters, employee/client/function scoping, and real six-sheet Excel workbook download with formula-safe text. Historical tasks, state events, work intervals, daily updates, absences, and login records remain in the D1 business document for reporting.
+- Admin team/individual labelled charts and metric tables, all-time/month/year/custom date filters, employee/client/function scoping, and real six-sheet Excel workbook download with formula-safe text. Historical tasks, state events, work intervals, daily updates, absences, and login records remain in indexed `portal_records` rows for reporting. Schema 2 keeps the small `portal_state` row as metadata and stores each business record separately; the dual-schema Worker supports a safe rolling cutover without deleting history.
 - Responsive charcoal/off-white/red interface; bundled Geist font, keyboard focus, native dialogs, mobile drawer, reduced-motion handling, no untrusted HTML execution.
 - Private/no-store portal/API responses; same-origin portal policy and service worker. Public policy stays separate.
 
@@ -213,7 +227,7 @@ npm run portal:bootstrap
 npx wrangler d1 execute adplix-portal-local --config wrangler.portal.toml --local --file .portal-local/admin-bootstrap.sql
 ```
 
-Generator writes a private, ignored, restrictive-permission SQL file containing only a password hash, never prints credentials. The guarded SQL only modifies an empty initial state; confirm **one affected row**. Zero rows means bootstrap did not apply; never reset an existing database to make it succeed. Remove the private SQL after successful application; clear temporary environment values. Admin must replace the temporary password at first login.
+The generator writes an owner-only, ignored SQL file with the account details and a password hash. It never prints credentials. On a fresh schema-2 database, the guarded SQL inserts the Admin and its audit entry. Confirm **two inserted rows**. Zero rows means bootstrap did not apply. Never reset an existing database to make it succeed. Remove the private SQL after successful application and clear temporary environment values. The Admin must replace the temporary password at first login.
 
 For browser checks instead of creating your own account:
 
@@ -225,7 +239,7 @@ npm run portal:test:e2e
 
 The test creates/removes a private isolated local D1 instance with synthetic credentials. It does not leave a test login in the ordinary preview database or touch Cloudflare production. Unit and database-backed tests: `npm test` with Node 22. Node 20 skips the SQLite integration group; do not count a skipped group as passed.
 
-## Production launch — required before real employees use it
+## New production installation only
 
 **Git-connected static asset deployment alone is not enough for this portal.** Its API needs the Worker and D1 binding. If the current custom domain uses Cloudflare Pages static hosting, either deploy this Worker with the domain or explicitly integrate a Pages Functions adapter; no adapter was silently installed. Confirm the actual domain routing before enabling employee accounts.
 
@@ -239,7 +253,7 @@ The test creates/removes a private isolated local D1 instance with synthetic cre
    migrations_dir = "migrations"
    ```
 
-2. Apply `migrations/0001_portal.sql` to that explicitly selected production database. Bootstrap the first Admin with the private operator generator and apply its guarded SQL to that database; check one affected row. Do not reuse synthetic browser credentials.
+2. Apply `migrations/0001_portal.sql` and `migrations/0002_portal_records.sql` in order to the new database. Confirm schema 2, revision 1 and an empty `portal_records` table. Use the private operator generator for the first Admin and apply its guarded SQL to that database. Check for two inserted rows. Do not reuse synthetic browser credentials.
 3. Configure build/deploy Node 22 and confirm the domain executes Worker routes for `/api/portal/*` and `/portal/*`. Keep `PORTAL_ALLOW_HTTP_LOCAL` absent in production. Use HTTPS.
 4. Deploy the `PORTAL_PASSWORDS` binding and `v1-password-hasher` SQLite-backed Durable Object migration from `wrangler.toml`. Scrypt uses N=32768/r=8/p=3 and substantial CPU/memory; it must run in the Durable Object, not the regular free Worker. Verify runtime outcomes and monitor Durable Object free quotas before enabling employees. Do not weaken the work factor or change billing without approval.
 5. To enable closed-tab browser push, generate one P-256 VAPID key pair with approved tooling and provide the resulting values to the **production Worker**. Do not commit VAPID material or add private keys to frontend environment variables. From this repository, run the following commands and enter each value only at the Wrangler prompt:
@@ -262,7 +276,7 @@ Registration requires an existing active Admin. Public requests are rate-limited
 
 ## Known limitations and next improvements
 
-- Initial storage uses one D1 JSON business document with atomic revision comparison, plus separate session/rate-limit tables. This avoids lost updates but is **not an unlimited-scale relational design**. It refuses writes above 1,500,000 UTF-8 bytes. Before sustained production use, plan normalized tables/retention and migrate safely; history is not silently deleted to fit the cap.
+- Schema 1 refused writes above 1,500,000 UTF-8 bytes in a single document. Schema 2 keeps metadata and revision in `portal_state`, stores indexed business records in `portal_records` and retains the existing session and rate-limit tables. The migration checks collection counts before removing the old arrays. Full reports and exports still read historical records, so monitor their resource usage as the portal grows.
 - Rate-limit/session expiry is enforced, but periodic cleanup/retention and Admin MFA/passkeys are not implemented. User records and audit data need agreed retention. Archived accounts/clients remain in history.
 - Browser push delivery was tested for guarded destinations and expiry handling, not with live VAPID/browser delivery. Only configured known push provider domains are allowed. Task deadline reminders use the Worker cron described above; daily status is calculated dynamically and UI polls on minute boundaries.
 - Initial leave scope excludes cancellation, leave balances, half-day leave, holidays and payroll. No automatic deadline extensions. In-progress reassignment and unlocking approved tasks are not implemented.

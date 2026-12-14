@@ -1218,6 +1218,20 @@ function syncTodayAttendance() {
 function syncLiveAttendance() {
   if (state.view !== 'analytics' || !state.analytics) return
   const people = new Map(arr(state.analytics.employees).map((person) => [String(person.id), person]))
+  document.querySelectorAll('[data-attendance-employee]').forEach((node) => {
+    const person = people.get(node.dataset.attendanceEmployee)
+    if (!person) return
+    const avatar = node.querySelector('.employee-avatar-wrap')
+    let indicator = avatar?.querySelector('.online-dot')
+    if (person.online && avatar && !indicator) {
+      indicator = document.createElement('span')
+      indicator.className = 'online-dot'
+      indicator.setAttribute('role', 'img')
+      indicator.setAttribute('aria-label', 'Online')
+      indicator.title = 'Online'
+      avatar.append(indicator)
+    } else if (!person.online) indicator?.remove()
+  })
   document.querySelectorAll('[data-today-login]').forEach((node) => {
     const person = people.get(node.dataset.todayLogin)
     if (person) {
@@ -1260,7 +1274,9 @@ async function loadAnalytics({ liveOnly = false } = {}) {
     day = state.snapshot?.today
   const filters = { ...state.filters }
   try {
-    const report = normalizeAnalytics(await json(`/analytics?${new URLSearchParams(filters)}`))
+    const report = await json(`/analytics?${new URLSearchParams(filters)}`, {
+      headers: liveOnly ? { 'X-Portal-Live': 'attendance' } : {},
+    })
     if (
       state.user?.id !== user ||
       state.csrf !== csrf ||
@@ -1270,11 +1286,28 @@ async function loadAnalytics({ liveOnly = false } = {}) {
       JSON.stringify(filters) !== JSON.stringify(state.filters)
     )
       return
-    state.analytics = report
     if (liveOnly) {
+      if (!report.liveOnly || report.today !== day) return
+      const live = new Map(arr(report.employees).map((person) => [String(person.id), person]))
+      const scoped = ['employeeId', 'clientId', 'jobFunction', 'state'].some((key) => filters[key])
+      const identityChanged = state.analytics.employees.some(({ id, name, role }) => {
+        const current = live.get(String(id))
+        return !current || current.name !== name || current.role !== role
+      })
+      if (identityChanged || (!scoped && live.size !== state.analytics.employees.length)) {
+        await loadAnalytics()
+        return
+      }
+      const liveFields = ['todayFirstLoginAt', 'todayLoginSeconds', 'todayWorkSeconds', 'todayLoginCapHour', 'online']
+      state.analytics.employees = state.analytics.employees.map((person) => {
+        const livePerson = live.get(String(person.id))
+        if (!livePerson) return person
+        return { ...person, ...Object.fromEntries(liveFields.map((field) => [field, livePerson[field]])) }
+      })
       syncLiveAttendance()
       return
     }
+    state.analytics = normalizeAnalytics(report)
     const previous = document.querySelector('form[data-form="filters"]')
     const fields = previous ? [...previous.elements].filter((el) => el.name).map((el) => [el.name, el.value]) : []
     const focused = previous?.contains(document.activeElement) ? document.activeElement.name : null
@@ -1358,8 +1391,26 @@ async function pollSnapshot() {
     previousSnapshot = state.snapshot
   snapshotPolling = true
   try {
-    const snapshot = await json('/snapshot')
+    const headers = Number.isSafeInteger(previousSnapshot.revision)
+      ? { 'X-Portal-Revision': `${previousSnapshot.revision}:${user}` }
+      : {}
+    const result = await json('/snapshot', { headers })
     if (state.user?.id !== user || state.csrf !== csrf || state.snapshot !== previousSnapshot) return
+    let snapshot = result
+    if (result.partial) {
+      const merge = (rows, changes) => {
+        const byId = new Map(changes.map((item) => [item.id, item]))
+        return rows.map((row) => (byId.has(row.id) ? { ...row, ...byId.get(row.id) } : row))
+      }
+      snapshot = {
+        ...previousSnapshot,
+        serverNow: result.serverNow,
+        today: result.today,
+        updateStatus: result.updateStatus,
+        tasks: merge(previousSnapshot.tasks, result.tasks),
+        employees: merge(previousSnapshot.employees, result.employees),
+      }
+    }
     announceInbox(snapshot.notifications)
     const previousDay = state.snapshot.today
     state.snapshot = snapshot
@@ -2508,10 +2559,7 @@ async function start() {
 start()
 setInterval(pollSnapshot, 15_000)
 setInterval(syncTodayAttendance, 15_000)
-window.addEventListener('focus', () => {
-  pollSnapshot()
-  if (state.view === 'analytics' && state.user && !state.busy) loadAnalytics({ liveOnly: true })
-})
+window.addEventListener('focus', pollSnapshot)
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) pollSnapshot()
 })

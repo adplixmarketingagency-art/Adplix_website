@@ -12,7 +12,7 @@ import {
 import { normalizeEmail, validPassword, publicUser, tokenHash, cookie, clearCookie, sameOrigin } from './auth.mjs'
 import { hashPortalPassword, verifyPortalPassword } from './password-service.mjs'
 import { businessDate, dailyUpdateStatus, transitionTask, decorateTask, loginRecordFor } from './domain.mjs'
-import { buildAnalytics } from './analytics.mjs'
+import { buildAnalytics, buildLiveAttendance } from './analytics.mjs'
 import { analyticsWorkbook } from './excel.mjs'
 import { pushConfiguration, sendBroadcastPush } from './notifications.mjs'
 import { validateProfilePhoto } from './profile-photo.mjs'
@@ -205,7 +205,7 @@ const cleanExpiredPush = async (db, result) => {
 
 export async function sendTaskDeadlineReminders(env, now = new Date()) {
   const db = database(env)
-  const push = await mutate(db, (state) => {
+  const collectReminders = (state) => {
     const rows = []
     const hour = 60 * 60_000
     for (const task of state.tasks || []) {
@@ -250,7 +250,8 @@ export async function sendTaskDeadlineReminders(env, now = new Date()) {
           reminderHours: row.reminderHours,
         })),
     )
-  })
+  }
+  const push = await mutate(db, collectReminders, { view: 'reminders' })
   // Each sender call is bounded; every task/device pair still gets its own alert.
   for (let index = 0; index < push.length; index += MAX_ACTION_PUSHES) {
     const result = await sendBroadcastPush(env, push.slice(index, index + MAX_ACTION_PUSHES))
@@ -462,7 +463,7 @@ const filters = (url) => {
 
 async function action(db, actorId, credentialVersion, a, env) {
   let revoke = null
-  const push = await mutate(db, async (s) => {
+  const applyAction = async (s) => {
     // This callback can be retried after a revision conflict. Only the committed
     // invocation's newly created inbox rows may produce an external side effect.
     const previousIds = new Set((s.notifications || []).map((n) => n.id))
@@ -1037,7 +1038,8 @@ async function action(db, actorId, credentialVersion, a, env) {
     const newRows = (s.notifications || []).filter((n) => !previousIds.has(n.id))
     for (const row of newRows) row.kind = NOTIFICATION_KINDS.has(row.kind) ? row.kind : kindForAction(a.type)
     return pushEntriesFor(s, newRows)
-  })
+  }
+  const push = await mutate(db, applyAction, { view: 'action', userId: actorId, action: a })
   if (revoke) await revokeUser(db, revoke)
   return push
 }
@@ -1121,7 +1123,7 @@ export async function handlePortalApi(request, env, context) {
       const deviceToken = pushDeviceCookie(request)
       await mutate(
         db,
-        (s) => {
+        (s, loginAt) => {
           const current = s.users.find(
             (x) =>
               x.id === user.id &&
@@ -1138,11 +1140,10 @@ export async function handlePortalApi(request, env, context) {
             )
           }
           if (current.role === 'Admin' || current.role === 'Employee') {
-            const loginAt = new Date()
             loginRecordFor((s.loginRecords ||= []), current.id, businessDate(loginAt), loginAt)
           }
         },
-        { loginEmail: mail },
+        { loginEmail: mail, userId: user.id, device: !!deviceToken },
       )
       const { state: afterLogin } = await readLoginState(db, mail),
         sessionUser = afterLogin.users.find(
@@ -1158,12 +1159,16 @@ export async function handlePortalApi(request, env, context) {
         'Set-Cookie': cookie(token, request, env, expiresAt),
       })
     }
-    const auth = await session(
-      db,
-      request,
-      Date.now(),
-      endpoint === 'session' ? 'user' : endpoint === 'snapshot' ? 'snapshot' : 'full',
-    )
+    const liveRefresh = endpoint === 'analytics' && request.headers.get('X-Portal-Live') === 'attendance'
+    const view = liveRefresh
+      ? 'liveAttendance'
+      : endpoint === 'export'
+        ? 'analytics'
+        : ['analytics', 'snapshot'].includes(endpoint)
+          ? endpoint
+          : 'user'
+    const now = new Date()
+    const auth = await session(db, request, now.getTime(), view)
     if (!auth) fail('Sign in required.', 401)
     const { user, row, token } = auth
     if (method === 'POST') {
@@ -1214,7 +1219,25 @@ export async function handlePortalApi(request, env, context) {
     if (user.mustChangePassword) fail('Change your password first.', 403)
     if (endpoint === 'snapshot' && method === 'GET') {
       const state = auth.state
-      return response(snapshot(state, currentActor(state, user.id, row.credential_version)))
+      const actor = currentActor(state, user.id, row.credential_version)
+      if (auth.partial) {
+        const status = (person) => dailyUpdateStatus(person.id, state.updates, state.absences, now, person)
+        return response({
+          partial: true,
+          serverNow: now.toISOString(),
+          today: businessDate(now),
+          updateStatus: status(actor),
+          employees:
+            actor.role === 'Admin'
+              ? state.users.map((person) => ({ id: person.id, updateStatus: status(person) }))
+              : [],
+          tasks: state.tasks.map((task) => {
+            const { id, workSeconds, overdue } = decorateTask(task, state.absences, now)
+            return { id, workSeconds, overdue }
+          }),
+        })
+      }
+      return response({ ...snapshot(state, actor, now), ...(state.schema === 2 ? { revision: auth.revision } : {}) })
     }
     if (endpoint === 'actions' && method === 'POST') {
       // A 512px/32KiB JPEG is ~44KiB as base64; keep the larger body limit scoped to
@@ -1230,32 +1253,33 @@ export async function handlePortalApi(request, env, context) {
       return response({ ok: true })
     }
     if ((endpoint === 'analytics' || endpoint === 'export') && method === 'GET') {
-      // Authentication already read this bounded history; use that same consistent state for the report.
-      const state = auth.state,
-        actor = currentActor(state, user.id, row.credential_version)
-      admin(actor)
-      const now = new Date(),
-        filter = filters(new URL(request.url)),
-        onlineUserIds = await activeSessionUserIds(db, now.getTime()),
-        // Reports need raw history, not dashboard profiles, notifications or pre-decorated tasks.
-        reporting = {
-          employees: state.users.map(({ id, name, role, createdAt, deactivatedAt, inactivePeriods }) => ({
-            id,
-            name,
-            role,
-            createdAt,
-            deactivatedAt,
-            inactivePeriods,
-          })),
-          clients: state.clients,
-          tasks: state.tasks,
-          updates: state.updates,
-          absences: state.absences,
-          loginRecords: Array.isArray(state.loginRecords) ? state.loginRecords : [],
-          onlineUserIds,
-          serverNow: now.toISOString(),
-        },
-        data = buildAnalytics(reporting, filter, now)
+      const state = auth.state
+      admin(currentActor(state, user.id, row.credential_version))
+      const onlineUserIds = await activeSessionUserIds(db, now.getTime())
+      if (liveRefresh) {
+        const employees = buildLiveAttendance({ ...state, employees: state.users, onlineUserIds }, now)
+        return response({ liveOnly: true, today: businessDate(now), serverNow: now.toISOString(), employees })
+      }
+      // Only initial reports, filter changes and exports need complete history.
+      const filter = filters(new URL(request.url))
+      const reporting = {
+        employees: state.users.map(({ id, name, role, createdAt, deactivatedAt, inactivePeriods }) => ({
+          id,
+          name,
+          role,
+          createdAt,
+          deactivatedAt,
+          inactivePeriods,
+        })),
+        clients: state.clients,
+        tasks: state.tasks,
+        updates: state.updates,
+        absences: state.absences,
+        loginRecords: Array.isArray(state.loginRecords) ? state.loginRecords : [],
+        onlineUserIds,
+        serverNow: now.toISOString(),
+      }
+      const data = buildAnalytics(reporting, filter, now)
       if (endpoint === 'analytics') return response(data)
       const workbook = analyticsWorkbook(data, reporting)
       return new Response(workbook, {

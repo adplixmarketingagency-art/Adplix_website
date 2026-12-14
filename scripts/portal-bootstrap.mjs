@@ -39,30 +39,21 @@ const account = {
   createdAt: new Date().toISOString(),
   deactivatedAt: null,
 }
-// A single guarded UPDATE is atomic in D1. Zero affected rows means already bootstrapped;
-// the operator must verify the changed-row count rather than interpreting no error as success.
-const literal = (value) => `'${String(value).replaceAll("'", "''")}'`
-const document = JSON.stringify({
-  schema: 1,
-  users: [account],
-  clients: [],
-  tasks: [],
-  updates: [],
-  absences: [],
-  notes: [],
-  notifications: [],
-  subscriptions: [],
-  audit: [
-    {
-      id: crypto.randomUUID(),
-      actorId: account.id,
-      action: 'admin.bootstrap',
-      at: account.createdAt,
-      subjectId: account.id,
-    },
-  ],
-})
-const sql = `-- Private one-time bootstrap: apply migration first to the intended D1 database.\n-- Require exactly one affected row; zero means already bootstrapped or not migrated.\nUPDATE portal_state SET document = ${literal(document)}, revision = revision + 1 WHERE id = 1 AND revision = 0 AND json_array_length(json_extract(document, '$.users')) = 0;\n`
+// The initial schema-2 revision is one. Seed the account and audit entry in
+// one statement only if this is still a completely empty database.
+const audit = {
+  id: crypto.randomUUID(),
+  actorId: account.id,
+  action: 'admin.bootstrap',
+  at: account.createdAt,
+  subjectId: account.id,
+}
+const literal = (value) => `'${JSON.stringify(value).replaceAll("'", "''")}'`
+const sql = `-- Private one-time bootstrap. Require exactly two inserted rows.
+INSERT INTO portal_records(collection, body)
+SELECT collection, body FROM (SELECT 'users' AS collection, ${literal(account)} AS body UNION ALL SELECT 'audit', ${literal(audit)})
+WHERE EXISTS (SELECT 1 FROM portal_state WHERE id = 1 AND revision = 1 AND json_extract(document, '$.schema') = 2)
+AND NOT EXISTS (SELECT 1 FROM portal_records);\n`
 await mkdir('.portal-local', { recursive: true, mode: 0o700 })
 await writeFile('.portal-local/admin-bootstrap.sql', sql, { flag: 'wx', mode: 0o600 })
 console.info(

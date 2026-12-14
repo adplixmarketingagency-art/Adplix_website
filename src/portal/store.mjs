@@ -1,3 +1,6 @@
+import { readRecords, commitRecords } from './records.mjs'
+import { businessDate, dateStart } from './domain.mjs'
+
 export function database(env) {
   const db = env.PORTAL_DB || env.DB
   if (!db?.prepare) throw Object.assign(new Error('Portal database unavailable.'), { status: 503 })
@@ -6,10 +9,12 @@ export function database(env) {
 function stateRow(row) {
   if (!row) throw Object.assign(new Error('Portal migration required.'), { status: 503 })
   const state = JSON.parse(row.document)
-  if (state.schema !== 1) throw Object.assign(new Error('Unsupported portal state.'), { status: 503 })
+  if (![1, 2].includes(state.schema)) throw Object.assign(new Error('Unsupported portal state.'), { status: 503 })
   return { revision: row.revision, state }
 }
-export async function readState(db, view = 'full', userId = null) {
+// While the Worker rolls out, schema 1 is still live. The migration bumps the
+// revision, so even a write started in the old format must retry after cutover.
+async function readDocument(db, view, userId) {
   if (view === 'user')
     return stateRow(
       await db
@@ -34,7 +39,7 @@ export async function readState(db, view = 'full', userId = null) {
     )
   return stateRow(await db.prepare('SELECT revision, document FROM portal_state WHERE id = 1').first())
 }
-export async function readLoginState(db, email, includeHistory = false) {
+async function loginDocument(db, email, includeHistory) {
   // D1 projects the account before returning data; large task/audit history stays in the database.
   return stateRow(
     await db
@@ -51,13 +56,46 @@ export async function readLoginState(db, email, includeHistory = false) {
       .first(),
   )
 }
+export async function readState(db, view = 'account', userId = null, options = {}) {
+  const current = await readDocument(db, view, userId)
+  if (current.state.schema === 1) return current
+  if (view === 'snapshot' && options.since === `${current.revision}:${userId}`) {
+    const poll = await readRecords(db, { view: 'poll', day: options.day || businessDate() })
+    if (poll.revision === current.revision) return { ...poll, partial: true }
+  }
+  if (view === 'liveAttendance') {
+    const today = options.day || businessDate()
+    return readRecords(db, {
+      ...options,
+      view,
+      day: today,
+      dayStart: new Date(dateStart(today)).toISOString(),
+      dayEnd: new Date(dateStart(today) + 86_400_000).toISOString(),
+    })
+  }
+  return readRecords(db, { ...options, view, userId })
+}
+export async function readLoginState(db, email, options) {
+  const current = await loginDocument(db, email, !!options)
+  if (current.state.schema === 1) return current
+  return readRecords(db, { ...options, view: 'login', email, write: !!options })
+}
 const LOGIN_PATCH =
   "json_set(document, '$.loginRecords', json_extract(?1, '$.loginRecords'), '$.subscriptions', json_extract(?1, '$.subscriptions'))"
-export async function mutate(db, callback, { loginEmail } = {}) {
+export async function mutate(db, callback, options = {}) {
+  const { loginEmail, view = 'account', userId } = options
   for (let retry = 0; retry < 5; retry++) {
-    const { revision, state } =
-      loginEmail === undefined ? await readState(db) : await readLoginState(db, loginEmail, true)
-    const result = await callback(state)
+    const now = new Date()
+    const current =
+      loginEmail === undefined
+        ? await readState(db, view, userId, { ...options, write: true })
+        : await readLoginState(db, loginEmail, { userId, day: businessDate(now), device: options.device })
+    const { revision, state } = current
+    const result = await callback(state, now)
+    if (state.schema === 2) {
+      if (await commitRecords(db, current)) return result
+      continue
+    }
     const document = JSON.stringify(state)
     // D1's per-row practical ceiling is 2 MiB; leave headroom for row encoding and metadata.
     if (new TextEncoder().encode(document).byteLength > 1_500_000)
@@ -95,7 +133,7 @@ export async function activeSessionUserIds(db, now = Date.now()) {
       .filter((id) => typeof id === 'string'),
   )
 }
-export async function session(db, request, now = Date.now(), view = 'full') {
+export async function session(db, request, now = Date.now(), view = 'user') {
   const token = /(?:^|;\s*)portal_session=([a-f0-9]{64})(?:;|$)/.exec(request.headers.get('Cookie') || '')?.[1]
   if (!token) return null
   const { sessionExpiryAt, tokenHash } = await import('./auth.mjs')
@@ -108,11 +146,14 @@ export async function session(db, request, now = Date.now(), view = 'full') {
   // original seven-day expires_at. Apply the day boundary from created_at too,
   // so no existing Admin or Employee session survives the first midnight.
   if (now >= sessionExpiryAt(row.created_at)) return null
-  const { state } = await readState(db, view, row.user_id)
+  const { state, revision, partial } = await readState(db, view, row.user_id, {
+    since: request.headers.get('X-Portal-Revision'),
+    day: businessDate(now),
+  })
   const user = state.users.find(
     (u) => u.id === row.user_id && u.active && (u.credentialVersion || 0) === row.credential_version,
   )
-  return user ? { user, row, token, state } : null
+  return user ? { user, row, token, state, revision, partial } : null
 }
 export async function issueSession(db, user) {
   const { randomToken, sessionExpiryAt, tokenHash } = await import('./auth.mjs')

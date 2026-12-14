@@ -17,6 +17,49 @@ function invalid(message) {
   throw error
 }
 
+export function buildLiveAttendance(snapshot, now = new Date()) {
+  const current = new Date(now)
+  if (!Number.isFinite(current.getTime())) invalid('Invalid timestamp')
+  const today = businessDate(current)
+  const todayStart = dateStart(today)
+  const absences = snapshot.absences || []
+  const tasks = snapshot.tasks || []
+  const records = snapshot.loginRecords || []
+  const onlineUserIds = snapshot.onlineUserIds instanceof Set ? snapshot.onlineUserIds : new Set()
+  return (snapshot.employees || []).map((employee) => {
+    const assigned = tasks.filter((task) => task?.assigneeId === employee.id)
+    const hasInProgressNow = assigned.some((task) => task.state === 'In-progress')
+    const todayLoginCapHour = hasInProgressNow ? 19 : 17.5
+    const todayEnd = Math.min(current.getTime(), todayStart + todayLoginCapHour * 3_600_000)
+    const intervals = []
+    for (const task of assigned) {
+      for (const interval of task.intervals || []) {
+        const start = Date.parse(interval.start)
+        const end = interval.end == null ? todayEnd : Date.parse(interval.end)
+        if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue
+        const left = Math.max(start, todayStart)
+        const right = Math.min(end, todayEnd)
+        if (right > left) intervals.push({ start: new Date(left).toISOString(), end: new Date(right).toISOString() })
+      }
+    }
+    const todayRecord = currentLoginRecord(records, employee.id, current, hasInProgressNow)
+    return {
+      id: employee.id,
+      name: employee.name,
+      role: employee.role,
+      todayFirstLoginAt: todayRecord?.firstLoginAt || null,
+      todayLoginSeconds: todayRecord ? loginSeconds(todayRecord, current, hasInProgressNow) : 0,
+      todayWorkSeconds: workingSeconds(
+        intervals,
+        absences.filter((absence) => absence.employeeId === employee.id),
+        new Date(todayEnd),
+      ),
+      todayLoginCapHour,
+      online: onlineUserIds.has(employee.id),
+    }
+  })
+}
+
 export function buildAnalytics(snapshot, filters = {}, now = new Date()) {
   const current = new Date(now)
   if (!Number.isFinite(current.getTime())) invalid('Invalid timestamp')
@@ -53,7 +96,7 @@ export function buildAnalytics(snapshot, filters = {}, now = new Date()) {
     invalid('Reporting range too large')
   const inRange = (date) => (!from || date >= from) && (!to || date <= to)
   const absences = snapshot.absences || []
-  const onlineUserIds = snapshot.onlineUserIds instanceof Set ? snapshot.onlineUserIds : new Set()
+  const liveById = new Map(buildLiveAttendance(snapshot, current).map((person) => [person.id, person]))
   const scopedTasks = (snapshot.tasks || []).filter(
     (task) =>
       (!employeeId || task.assigneeId === employeeId) &&
@@ -162,27 +205,9 @@ export function buildAnalytics(snapshot, filters = {}, now = new Date()) {
         }
       }
       const allEmployeeTasks = (snapshot.tasks || []).filter((t) => t && t.assigneeId === e.id)
-      const hasInProgressNow =
-        allEmployeeTasks.some((t) => t.state === 'In-progress') || group.some((t) => t.state === 'In-progress')
-      const todayLoginCapHour = hasInProgressNow ? 19 : 17.5
-      const todayEnd = Math.min(current.getTime(), dateStart(today) + todayLoginCapHour * 3_600_000)
-      const todayStart = dateStart(today)
-      const todayIntervals = []
-      for (const task of allEmployeeTasks) {
-        for (const interval of task.intervals || []) {
-          const start = Date.parse(interval.start)
-          const end = interval.end == null ? todayEnd : Date.parse(interval.end)
-          if (Number.isFinite(start) && Number.isFinite(end) && end > start) {
-            const left = Math.max(start, todayStart)
-            const right = Math.min(end, todayEnd)
-            if (right > left)
-              todayIntervals.push({ start: new Date(left).toISOString(), end: new Date(right).toISOString() })
-          }
-        }
-      }
-      const todayWorkSeconds = workingSeconds(todayIntervals, absences, new Date(todayEnd))
+      const attendance = liveById.get(e.id)
       const recordInProgress = (r) => {
-        if (r.date === today) return hasInProgressNow
+        if (r.date === today) return attendance.todayLoginCapHour === 19
         const start530 = dateStart(r.date) + 17.5 * 3_600_000
         const end700 = dateStart(r.date) + 19 * 3_600_000
         return allEmployeeTasks.some((t) =>
@@ -201,19 +226,12 @@ export function buildAnalytics(snapshot, filters = {}, now = new Date()) {
           .map((r) => r.firstLoginAt)
           .filter(Boolean)
           .sort()[0] || null
-      const todayRecord = currentLoginRecord(snapshot.loginRecords || [], e.id, current, hasInProgressNow)
       return {
-        id: e.id,
-        name: e.name,
+        ...attendance,
         role,
         firstLoginAt,
         loginSeconds: loginTotal,
         loginDays,
-        todayFirstLoginAt: todayRecord?.firstLoginAt || null,
-        todayLoginSeconds: todayRecord ? loginSeconds(todayRecord, current, hasInProgressNow) : 0,
-        todayWorkSeconds,
-        todayLoginCapHour,
-        online: onlineUserIds.has(e.id),
         ...stats(group),
         rejections: group.reduce((n, t) => n + (t.events || []).filter((v) => v.kind === 'rejection').length, 0),
         ...counts,

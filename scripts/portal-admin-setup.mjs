@@ -55,7 +55,7 @@ try {
     'Next: npm exec wrangler -- d1 execute adplix-portal --remote --config wrangler.toml --file .portal-local/admin-bootstrap.sql',
   )
   console.info(
-    'Verify exactly one changed row. Existing accounts are never overwritten. Change the temporary password at first login.',
+    'Verify exactly two inserted rows. Existing accounts are never overwritten. Change the temporary password at first login.',
   )
 } finally {
   muted = false

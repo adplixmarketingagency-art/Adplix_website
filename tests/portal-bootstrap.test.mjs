@@ -27,7 +27,11 @@ test('bootstrap uses private guarded SQL, hashes credentials, and refuses overwr
   const path = join(cwd, '.portal-local/admin-bootstrap.sql')
   const sql = await readFile(path, 'utf8')
   assert.ok(!sql.includes(syntheticPassword))
-  assert.match(sql, /WHERE id = 1 AND revision = 0 AND json_array_length/)
+  assert.match(sql, /WHERE id = 1 AND revision = 1 AND json_extract\(document, '\$\.schema'\) = 2/)
+  assert.match(sql, /INSERT INTO portal_records\(collection, body\)/)
+  assert.match(sql, /UNION ALL SELECT 'audit'/)
+  assert.match(sql, /AND NOT EXISTS \(SELECT 1 FROM portal_records\)/)
+  assert.doesNotMatch(sql, /UPDATE portal_state SET document/)
   assert.match(sql, /"mustChangePassword":true/)
   const hash = /"passwordHash":"([^"]+)"/.exec(sql)?.[1]
   assert.ok(await verifyPassword(syntheticPassword, hash))

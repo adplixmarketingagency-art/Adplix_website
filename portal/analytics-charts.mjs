@@ -96,7 +96,7 @@ export function employeeChart(rows, renderName = (person) => esc(person.name), r
       const capLabel = capHour === 19 ? 'capped 19:00' : 'capped 17:30'
       const capLimit = capHour * 3600
       const todayWork = n(e.todayWorkSeconds)
-      return `<div class="employee-row" role="listitem" aria-label="${esc(e.name)}, ${role}">
+      return `<div class="employee-row" role="listitem" aria-label="${esc(e.name)}, ${role}" data-attendance-employee="${esc(e.id)}">
        <div class="employee-label"><span class="employee-avatar-wrap">${renderAvatar(e)}${online ? '<span class="online-dot" role="img" title="Online" aria-label="Online"></span>' : ''}</span><span>${renderName(e)} <small class="team-member-role">${role}</small></span><strong>${done} of ${total} completed (${total ? Math.round((done / total) * 100) : 0}%)</strong></div>
        <div class="assignment-track${slots.grouped ? ' assignment-track--grouped' : ''}" role="group" aria-label="${esc(e.name)}: ${done} completed of ${total}; Assigned ${n(e.assigned)}, In-progress ${n(e.inProgress)}, Completed ${n(e.completed)}, Approved ${n(e.approved)}${counts ? `; ${counts}` : ''}">${total ? slots.html : '<span class="assignment-empty">No tasks assigned</span>'}</div>
        ${total ? `<ul class="assignment-type-counts" aria-label="${esc(e.name)} task-type progress">${types.map((type) => `<li class="${colorClass(type.key)}">${type.label} <strong>${type.done}/${type.total}</strong> complete</li>`).join('')}</ul>` : ''}
